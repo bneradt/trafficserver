@@ -52,18 +52,17 @@ github:
           - URTest 1of3
           - URTest 2of3
           - URTest 3of3
-          - Rocky
-          - CentOS
+          - rockylinux:8
           - Clang-Analyzer
           - Clang-Tidy
           - Format
-          - Debian
+          - debian:12
           - Docs
           - Doxygen
-          - Fedora
+          - fedora:45
           - RAT
-          - Ubuntu
-          - OSX
+          - ubuntu:20.04
+          - macOS
       required_pull_request_reviews:
         dismiss_stale_reviews: true
         required_approving_review_count: 1
