@@ -389,7 +389,7 @@ EThread::execute()
   if (start_event) {
     {
       SCOPED_MUTEX_LOCK(lock, start_event->mutex, this);
-      start_event->continuation->handleEvent(EVENT_IMMEDIATE, start_event);
+      start_event->continuation->handleEvent(start_event->callback_event, start_event);
     }
     free_event(start_event);
     start_event = nullptr;
@@ -663,9 +663,10 @@ EThread::schedule_spawn(Continuation *c, int ev, void *cookie)
   if (start_event) {
     free_event(start_event);
   }
-  start_event          = EVENT_ALLOC(eventAllocator, this);
-  start_event->ethread = this;
-  start_event->mutex   = this->mutex;
+  start_event                     = EVENT_ALLOC(eventAllocator, this);
+  start_event->globally_allocated = false;
+  start_event->ethread            = this;
+  start_event->mutex              = this->mutex;
   start_event->init(c);
   start_event->callback_event = ev;
   start_event->cookie         = cookie;

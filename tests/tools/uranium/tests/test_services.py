@@ -230,7 +230,7 @@ def test_sandbox_rejects_overlong_filesystem_component(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("content", [None, "", "garbage", "9999", "30000"])
-def test_port_counter_rejects_missing_corrupt_or_exhausted_state(tmp_path: Path, content: str | None) -> None:
+def test_port_counter_rejects_missing_or_corrupt_state(tmp_path: Path, content: str | None) -> None:
     """Never recycle reservations when the session counter is damaged.
 
     :param tmp_path: Isolated session root.
@@ -243,6 +243,46 @@ def test_port_counter_rejects_missing_corrupt_or_exhausted_state(tmp_path: Path,
         counter.write_text(content)
     with pytest.raises(RuntimeConfigError, match=str(counter)):
         runtime.allocate_port()
+
+
+def test_port_counter_wraps_to_released_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reuse ports of finished tests instead of exhausting the range.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Treat every probed port as free.
+    """
+
+    monkeypatch.setattr(socket.socket, "bind", lambda *_args: None)
+    finished = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    running = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    (tmp_path / ".port-counter").write_text("29997")
+
+    assert finished.allocate_port() == 29998
+    finished.release_ports()
+    assert running.allocate_port() == 29999
+    assert running.allocate_port() == 10001
+    (tmp_path / ".port-counter").write_text("29997")
+    assert running.allocate_port() == 29998
+
+
+def test_port_counter_never_reuses_held_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exhaust the range only when running tests hold every port.
+
+    :param tmp_path: Isolated session root.
+    :param monkeypatch: Treat every probed port as free.
+    """
+
+    monkeypatch.setattr(socket.socket, "bind", lambda *_args: None)
+    runtime = UraniumRuntime(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, {}, {})
+    counter = tmp_path / ".port-counter"
+    counter.write_text("10000")
+    (tmp_path / ".port-reservations").write_text("".join(f"{port}\n" for port in range(10001, 29999)))
+
+    assert runtime.allocate_port() == 29999
+    with pytest.raises(RuntimeConfigError, match="Exhausted"):
+        runtime.allocate_port()
+    runtime.release_ports()
+    assert runtime.allocate_port() == 29999
 
 
 @pytest.mark.parametrize("error_number", [errno.EADDRINUSE, errno.EADDRNOTAVAIL, errno.ENOBUFS])
@@ -684,6 +724,55 @@ def test_curl_accepts_seclevel_follows_the_active_tls_backend(
     monkeypatch.setattr("tools.uranium.services.curl.subprocess.run", run)
 
     assert Curl.accepts_seclevel() is expected
+
+
+@pytest.mark.parametrize(
+    ("version_line", "expected"),
+    [
+        pytest.param("curl 0.0.0 (platform) libcurl/0.0.0 OpenSSL/3.6.4 zlib/0.0.0", True, id="openssl"),
+        pytest.param("curl 0.0.0 (platform) libcurl/0.0.0 OpenSSL/1.1.1w zlib/0.0.0", True, id="openssl-1.1.1"),
+        pytest.param("curl 0.0.0 (platform) libcurl/0.0.0 OpenSSL/1.1.0l zlib/0.0.0", False, id="openssl-1.1.0"),
+        pytest.param("curl 0.0.0 (platform) libcurl/0.0.0 LibreSSL/3.4.0 zlib/0.0.0", True, id="libressl-3.4"),
+        pytest.param(
+            "curl 0.0.0 (platform) libcurl/0.0.0 (SecureTransport) LibreSSL/3.3.6 zlib/0.0.0",
+            False,
+            id="multissl-old-libressl-active",
+        ),
+        pytest.param(
+            "curl 0.0.0 (platform) libcurl/0.0.0 SecureTransport (LibreSSL/3.3.6) zlib/0.0.0",
+            False,
+            id="multissl-securetransport-active",
+        ),
+        pytest.param(
+            "curl 0.0.0 (platform) libcurl/0.0.0 (SecureTransport) OpenSSL/3.6.4 zlib/0.0.0",
+            True,
+            id="multissl-securetransport-inactive",
+        ),
+        pytest.param("curl 0.0.0 (platform) libcurl/0.0.0 BoringSSL zlib/0.0.0", True, id="boringssl"),
+    ],
+)
+def test_curl_supports_tls13_follows_the_active_tls_backend(
+    monkeypatch: pytest.MonkeyPatch, version_line: str, expected: bool
+) -> None:
+    """Report TLS 1.3 as missing for SecureTransport, OpenSSL before 1.1.1 and LibreSSL before 3.4.0.
+
+    :param monkeypatch: Pytest fixture used to supply ``curl --version`` output.
+    :param version_line: First line of the synthetic ``curl --version`` output.
+    :param expected: Whether curl should be able to negotiate TLS 1.3.
+    """
+
+    def run(command: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Return the synthetic version output.
+
+        :param command: Tokenized command passed to subprocess.
+        :param kwargs: Subprocess execution options.
+        """
+
+        return subprocess.CompletedProcess(command, 0, f"{version_line}\nFeatures: HTTP2 SSL\n", "")
+
+    monkeypatch.setattr("tools.uranium.services.curl.subprocess.run", run)
+
+    assert Curl.supports_tls13() is expected
 
 
 def make_runtime(tmp_path: Path) -> UraniumRuntime:
